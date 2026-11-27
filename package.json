@@ -10,10 +10,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@maplibre/maplibre-gl-leaflet": "^0.1.4",
     "@turf/turf": "^7.3.1",
     "chroma-js": "^3.2.0",
     "fast-xml-parser": "^5.3.3",
     "leaflet": "^1.9.4",
+    "maplibre-gl": "^5.24.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-leaflet": "^5.0.0",

@@ -1,7 +1,9 @@
 import { useState, useEffect, useMemo, useCallback, memo } from 'react';
-import { MapContainer, TileLayer, Polygon, Marker, Popup, useMap, useMapEvents, GeoJSON } from 'react-leaflet';
+import { MapContainer, Polygon, Marker, Popup, useMap, useMapEvents, GeoJSON } from 'react-leaflet';
 import MarkerClusterGroup from 'react-leaflet-cluster';
 import L from 'leaflet';
+import { maplibreGL } from '@maplibre/maplibre-gl-leaflet';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import chroma from 'chroma-js';
 import { brandColors, brandNames } from './data/darkStores';
 import { parseKML } from './utils/kmlParser';
@@ -10,13 +12,6 @@ import 'leaflet/dist/leaflet.css';
 import './App.css';
 
 const CARTO_BASEMAP_KEY = import.meta.env.CARTO_BASEMAP_KEY || '';
-const cartoTileUrl = (style) => {
-  const keyParam = CARTO_BASEMAP_KEY
-    ? `?key=${encodeURIComponent(CARTO_BASEMAP_KEY)}`
-    : '';
-  return `https://{s}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}{r}.png${keyParam}`;
-};
-
 // Use Canvas renderer for better performance with many polygons
 const canvasRenderer = L.canvas({ padding: 0.5 });
 
@@ -224,6 +219,99 @@ const searchIcon = L.divIcon({
   iconSize: [12, 12],
   iconAnchor: [6, 6],
 });
+
+// A simplified, buffered northern section of the supplied India outline.
+// Only administrative line features touching this area are suppressed.
+const northernOutline = {
+  type: 'Polygon',
+  coordinates: [[
+    [72.45, 35.92], [72.49, 36.25], [73.0, 36.59], [73.04, 36.76], [73.66, 36.76],
+    [73.65, 36.98], [74.04, 36.9], [74.67, 37.16], [74.92, 37.02], [75.33, 37.13],
+    [75.81, 36.65], [76.69, 36.25], [76.88, 36.07], [76.86, 35.91], [77.4, 35.78],
+    [77.55, 35.55], [77.88, 35.55], [77.92, 35.67], [78.1, 35.64], [78.42, 35.85],
+    [79.14, 35.91], [79.22, 36.04], [79.41, 36.06], [79.78, 35.86], [80.05, 35.89],
+    [80.37, 35.63], [80.42, 35.46], [80.12, 34.66], [79.89, 34.6], [79.83, 34.41],
+    [79.64, 34.41], [79.66, 34.21], [79.49, 33.97], [79.01, 33.96], [79.17, 33.61],
+    [79.01, 33.55], [79.01, 33.42], [79.49, 33.31], [79.45, 33.01], [79.68, 32.76],
+    [79.47, 32.47], [79.32, 32.49], [78.96, 32.27], [78.75, 32.4], [78.69, 32.59],
+    [78.53, 32.52], [78.6, 32.4], [78.47, 32.18], [75.36, 32.18], [75.05, 32.41],
+    [74.65, 32.43], [74.59, 32.68], [73.77, 32.9], [73.58, 33.04], [73.51, 33.87],
+    [73.33, 34.39], [73.4, 34.62], [73.97, 34.94], [74.01, 35.08], [73.65, 35.18],
+    [73.69, 35.48], [73.38, 35.49], [73.08, 35.66], [73.06, 35.78], [72.67, 35.75],
+    [72.45, 35.92],
+  ]],
+};
+
+function CartoBaseLayer({ theme }) {
+  const map = useMap();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let layer;
+    async function loadStyle() {
+      const name = theme === 'dark' ? 'dark-matter' : 'positron';
+      const response = await fetch(`https://basemaps.cartocdn.com/gl/${name}-gl-style/style.json`, {
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`CARTO style request failed (${response.status})`);
+      const style = await response.json();
+      if (controller.signal.aborted) return;
+      for (const item of style.layers) {
+        if (item.type === 'line' && ['boundaries', 'boundary'].includes(item['source-layer'])) {
+          const outside = ['>', ['distance', northernOutline], 0];
+          item.filter = item.filter ? ['all', item.filter, outside] : outside;
+        }
+      }
+      layer = maplibreGL({
+        style,
+        attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+        transformRequest(url) {
+          if (CARTO_BASEMAP_KEY && new URL(url).hostname.endsWith('.cartocdn.com')) {
+            const resource = new URL(url);
+            resource.searchParams.set('key', CARTO_BASEMAP_KEY);
+            return { url: resource.href };
+          }
+          return { url };
+        },
+      }).addTo(map);
+    }
+    loadStyle().catch(error => {
+      if (!controller.signal.aborted) console.error('Could not load the basemap', error);
+    });
+    return () => {
+      controller.abort();
+      layer?.remove();
+    };
+  }, [map, theme]);
+
+  return null;
+}
+
+function IndiaBoundary({ theme }) {
+  const [outline, setOutline] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${import.meta.env.BASE_URL}data/india-outline.geojson`, { signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error(`India outline request failed (${response.status})`);
+        return response.json();
+      })
+      .then(setOutline)
+      .catch(error => {
+        if (!controller.signal.aborted) console.error('Could not load the India outline', error);
+      });
+    return () => controller.abort();
+  }, []);
+
+  return outline && (
+    <GeoJSON
+      data={outline}
+      interactive={false}
+      style={{ color: theme === 'dark' ? '#e2e8f0' : '#334155', weight: 1.5, opacity: 0.9 }}
+    />
+  );
+}
 
 function MapSizeGuard() {
   const map = useMap();
@@ -707,27 +795,13 @@ function App() {
         <MapContainer
           center={CITIES.bangalore.center}
           zoom={13}
+          maxZoom={18}
           style={{ height: '100%', width: '100%' }}
           preferCanvas={true}
         >
-          <TileLayer
-            attribution='&copy; CARTO'
-            className="map-base-layer"
-            url={theme === 'dark'
-              ? cartoTileUrl('dark_nolabels')
-              : cartoTileUrl('light_nolabels')
-            }
-          />
+          <CartoBaseLayer theme={theme} />
 
-          {/* Top Layer: Labels, Stations & Landmarks */}
-          <TileLayer
-            url={theme === 'dark'
-              ? cartoTileUrl('dark_only_labels')
-              : cartoTileUrl('light_only_labels')
-            }
-            zIndex={100}
-            pane="markerPane"
-          />
+          <IndiaBoundary theme={theme} />
           <MapSizeGuard />
           <MapController
             center={mapCenter}
